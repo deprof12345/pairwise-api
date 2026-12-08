@@ -872,4 +872,3 @@ def create_video_call_session(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail="1-on-1 video calls are not included in Starter ($0/month).",
             )
-                detail="1-on-1 video calls are not included in Starter ($0/month).",
