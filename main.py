@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 APP_SECRET = os.environ.get("PAIRWISE_SECRET_KEY", "pairwise-dev-secret-change-in-prod")
 PAYSTACK_SECRET_KEY = os.environ.get("PAYSTACK_SECRET_KEY", "").strip()
 PAYSTACK_BASE_URL = "https://api.paystack.co"
+FALLBACK_CHECKOUT_EMAIL = os.environ.get("PAYSTACK_FALLBACK_EMAIL", "support@globalfuellive.com").strip()
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -204,12 +205,14 @@ class CheckoutRequest(BaseModel):
     plan_tier: Literal["free", "plus", "gold"]
     promo_code: str | None = None
     callback_url: str | None = None
+    email: str | None = None
 
 
 class PaystackInitializeRequest(BaseModel):
     plan_tier: str
     promo_code: str | None = None
     callback_url: str | None = None
+    email: str | None = None
 
 
 class VideoCallStartRequest(BaseModel):
@@ -496,6 +499,14 @@ def _build_receipt(
     if reference:
         receipt["reference"] = reference
     return receipt
+
+
+def _resolve_paystack_email(payload_email: str | None, user_email: str | None) -> str:
+    """Ensure Paystack receives a deliverable email address rather than a .demo address."""
+    candidate = (payload_email or user_email or "").strip().lower()
+    if not candidate or candidate.endswith(".demo") or "@" not in candidate:
+        return FALLBACK_CHECKOUT_EMAIL
+    return candidate
 
 
 # ==============================================================================
@@ -859,208 +870,4 @@ def create_video_call_session(
     if not plan_rules["video_calls_allowed"]:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="1-on-1 video calls are not included in Starter ($0/mo). Upgrade to Pairwise Plus or Gold.",
-        )
-
-    match = find_match_by_id(payload.match_id)
-    if user["id"] not in match["member_ids"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this match")
-
-    return {
-        "call_id": f"call-{uuid.uuid4().hex[:10]}",
-        "match_id": match["id"],
-        "plan_tier": user["plan_tier"],
-        "quality": "HD 1080p",
-        "signaling_ws_path": f"/ws/matches/{match['id']}",
-        "created_at": utc_now_iso(),
-    }
-
-
-@app.websocket("/ws/matches/{match_id}")
-async def match_websocket(websocket: WebSocket, match_id: str) -> None:
-    """
-    Real-time WebSocket channel for a match room.
-    Broadcasts chat messages, typing indicators, and WebRTC video call signaling events.
-    """
-    await room_manager.connect(match_id, websocket)
-    try:
-        while True:
-            incoming = await websocket.receive_json()
-            event_type = incoming.get("type", "chat_message")
-            outbound = {
-                "type": event_type,
-                "match_id": match_id,
-                "payload": incoming.get("payload", incoming),
-                "timestamp": utc_now_iso(),
-            }
-            await room_manager.broadcast(match_id, outbound, sender=websocket)
-    except WebSocketDisconnect:
-        room_manager.disconnect(match_id, websocket)
-
-
-# --- Billing & Paystack ---
-
-async def _handle_checkout(
-    payload: CheckoutRequest,
-    user: dict[str, Any],
-) -> dict[str, Any]:
-    plan_info, amount_ngn, promo_applied = _compute_checkout_pricing(payload.plan_tier, payload.promo_code)
-
-    if amount_ngn == 0:
-        user["plan_tier"] = payload.plan_tier
-        receipt = _build_receipt(
-            plan_tier=payload.plan_tier,
-            plan_info=plan_info,
-            amount_ngn=0,
-            promo_applied=False,
-            status="active",
-        )
-        STORE["receipts_by_user"][user["id"]].insert(0, receipt)
-        return {
-            "plan_tier": user["plan_tier"],
-            "plan": plan_info,
-            "receipt": receipt,
-            "receipts": STORE["receipts_by_user"][user["id"]],
-        }
-
-    if not PAYSTACK_SECRET_KEY:
-        raise HTTPException(status_code=500, detail="PAYSTACK_SECRET_KEY is not configured")
-
-    amount_kobo = int(amount_ngn) * 100
-    body: dict[str, Any] = {
-        "email": user["email"],
-        "amount": amount_kobo,
-        "currency": "NGN",
-        "metadata": {
-            "user_id": user["id"],
-            "plan_tier": payload.plan_tier,
-            "promo_applied": promo_applied,
-            "amount_ngn": amount_ngn,
-        },
-    }
-    if payload.callback_url:
-        body["callback_url"] = payload.callback_url
-
-    headers = {
-        "Authorization": f"Bearer {PAYSTACK_SECRET_KEY}",
-        "Content-Type": "application/json",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(f"{PAYSTACK_BASE_URL}/transaction/initialize", json=body, headers=headers)
-        data = resp.json()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Paystack request failed: {exc}")
-
-    if resp.status_code >= 400 or not data.get("status"):
-        raise HTTPException(status_code=400, detail=data.get("message", "Paystack initialization failed"))
-
-    tx_data = data.get("data") or {}
-    return {
-        "status": "pending_payment",
-        "plan_tier": payload.plan_tier,
-        "plan": plan_info,
-        "amount_ngn": amount_ngn,
-        "amount_kobo": amount_kobo,
-        "promo_applied": promo_applied,
-        "reference": tx_data.get("reference"),
-        "authorization_url": tx_data.get("authorization_url"),
-        "access_code": tx_data.get("access_code"),
-    }
-
-
-@app.post("/api/billing/checkout")
-async def checkout_subscription(
-    payload: CheckoutRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Activate free plans directly, or initialize a Paystack payment for paid plans."""
-    return await _handle_checkout(payload, user)
-
-
-@app.post("/billing/checkout")
-async def checkout_subscription_alias(
-    payload: CheckoutRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Alias route in case frontend calls /billing/checkout without /api prefix."""
-    return await _handle_checkout(payload, user)
-
-
-@app.get("/api/billing/paystack/verify/{reference}")
-async def verify_paystack_payment(
-    reference: str,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    """Verify a Paystack transaction and activate the user's subscription plan."""
-    if not PAYSTACK_SECRET_KEY:
-        raise HTTPException(status_code=500, detail="PAYSTACK_SECRET_KEY is not configured")
-
-    clean_ref = reference.strip()
-    if not clean_ref:
-        raise HTTPException(status_code=400, detail="Missing Paystack reference")
-
-    existing_receipt = STORE["paystack_references"].get(clean_ref)
-    if existing_receipt:
-        return {
-            "status": "verified",
-            "plan_tier": user["plan_tier"],
-            "plan": PLAN_RULES[user["plan_tier"]],
-            "receipt": existing_receipt,
-            "receipts": STORE["receipts_by_user"][user["id"]],
-        }
-
-    headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"}
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.get(f"{PAYSTACK_BASE_URL}/transaction/verify/{clean_ref}", headers=headers)
-        payload_data = resp.json()
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Paystack verification failed: {exc}")
-
-    tx = payload_data.get("data") or {}
-    if resp.status_code >= 400 or not payload_data.get("status") or tx.get("status") != "success":
-        raise HTTPException(status_code=400, detail="Payment could not be verified")
-
-    meta = tx.get("metadata") or {}
-    meta_user_id = str(meta.get("user_id") or "")
-    plan_tier = str(meta.get("plan_tier") or "")
-    promo_applied = bool(meta.get("promo_applied", False))
-    paid_ngn = round(float(tx.get("amount", 0)) / 100)
-
-    if meta_user_id and meta_user_id != str(user["id"]):
-        raise HTTPException(status_code=403, detail="Transaction does not belong to current user")
-
-    plan_info, expected_ngn, _ = _compute_checkout_pricing(
-        plan_tier,
-        "PAIR20" if promo_applied else None,
-    )
-    if paid_ngn != expected_ngn:
-        raise HTTPException(status_code=400, detail="Verified amount does not match expected plan price")
-
-    user["plan_tier"] = plan_tier
-    receipt = _build_receipt(
-        plan_tier=plan_tier,
-        plan_info=plan_info,
-        amount_ngn=paid_ngn,
-        promo_applied=promo_applied,
-        status="paid",
-        reference=clean_ref,
-    )
-    STORE["paystack_references"][clean_ref] = receipt
-    STORE["receipts_by_user"][user["id"]].insert(0, receipt)
-
-    return {
-        "status": "verified",
-        "plan_tier": user["plan_tier"],
-        "plan": plan_info,
-        "receipt": receipt,
-        "receipts": STORE["receipts_by_user"][user["id"]],
-    }
-
-
-@app.get("/api/billing/receipts")
-def get_billing_receipts(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    """Return billing receipts for the current user."""
-    return {"receipts": STORE["receipts_by_user"][user["id"]]}
+            detail="1-on-1 video calls are not included in Starter ($0/mo
