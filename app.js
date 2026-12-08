@@ -24,6 +24,29 @@ function switchView(id) {
   if (btn) btn.classList.add("active");
 }
 
+function switchTab(tabName) {
+  const map = {
+    discover: "match-view",
+    match: "match-view",
+    matches: "chat-view",
+    chat: "chat-view",
+    profile: "profile-view",
+    plans: "premium-view",
+    premium: "premium-view",
+  };
+  const key = String(tabName || "").toLowerCase();
+  const targetId = map[key] || tabName;
+  switchView(targetId);
+
+  if (targetId === "match-view") rankCandidates();
+  if (targetId === "chat-view") loadMatches();
+  if (targetId === "profile-view") loadMyProfile();
+  if (targetId === "premium-view") loadReceipts();
+}
+
+window.switchView = switchView;
+window.switchTab = switchTab;
+
 function authHeaders(isJson = true) {
   const h = {};
   if (isJson) h["Content-Type"] = "application/json";
@@ -488,19 +511,79 @@ async function checkoutPlan(plan_tier) {
     const data = await apiFetch("/api/billing/checkout", {
       method: "POST",
       headers: authHeaders(true),
-      body: JSON.stringify({ plan_tier, promo_code }),
+      body: JSON.stringify({
+        plan_tier,
+        promo_code,
+        callback_url: window.location.origin + window.location.pathname,
+      }),
     });
-    if (currentUser) currentUser.plan_tier = data.plan_tier;
-    currentPlan = data.plan;
-    updateUserUI();
-    renderReceipts(data.receipts || []);
-    setStatus(
-      `Plan active: ${data.plan.name}${data.receipt.promo_applied ? " (PAIR20 20% discount applied!)" : ""}`
-    );
+
+    if (data.authorization_url && data.reference) {
+      sessionStorage.setItem("pending_paystack_ref", data.reference);
+      setStatus("Redirecting to Paystack checkout...");
+      window.location.href = data.authorization_url;
+      return;
+    }
+
+    if (data.plan_tier) {
+      if (currentUser) currentUser.plan_tier = data.plan_tier;
+      currentPlan = data.plan || currentPlan;
+      updateUserUI();
+      renderReceipts(data.receipts || []);
+      setStatus(
+        `Plan active: ${data.plan?.name || data.plan_tier}${
+          data.receipt?.promo_applied ? " (PAIR20 20% discount applied!)" : ""
+        }`
+      );
+    }
   } catch (err) {
     setStatus(`Checkout error: ${err.message}`);
   }
 }
+
+async function verifyPendingPaystackPayment() {
+  const params = new URLSearchParams(window.location.search);
+  const reference =
+    params.get("reference") ||
+    params.get("trxref") ||
+    sessionStorage.getItem("pending_paystack_ref");
+
+  if (!reference) return null;
+
+  setStatus("Verifying Paystack payment...");
+  try {
+    const data = await apiFetch(
+      `/api/billing/paystack/verify/${encodeURIComponent(reference)}`,
+      {
+        method: "GET",
+        headers: authHeaders(true),
+      }
+    );
+
+    sessionStorage.removeItem("pending_paystack_ref");
+    if (params.get("reference") || params.get("trxref")) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    await loadMyProfile();
+    await loadReceipts();
+    const amountLabel = data.receipt
+      ? formatReceiptAmount(data.receipt.amount, data.receipt.currency)
+      : "";
+    setStatus(
+      `Payment verified! Upgraded to ${(data.plan_tier || "active").toUpperCase()}${
+        amountLabel ? ` (${amountLabel})` : ""
+      }`
+    );
+    return data;
+  } catch (err) {
+    setStatus(`Payment verification error: ${err.message}`);
+    throw err;
+  }
+}
+
+window.checkoutPlan = checkoutPlan;
+window.verifyPendingPaystackPayment = verifyPendingPaystackPayment;
 
 async function loadReceipts() {
   try {
@@ -545,6 +628,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("login-form")?.addEventListener("submit", handleLogin);
   document.getElementById("register-form")?.addEventListener("submit", handleRegister);
   await loadMyProfile();
+  await verifyPendingPaystackPayment().catch(() => {});
   await rankCandidates();
   await loadMatches();
 });
