@@ -870,4 +870,9 @@ def create_video_call_session(
     if not plan_rules["video_calls_allowed"]:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="1-on-1 video calls are not included in Starter ($0/mo
+<<<<<<< HEAD
+                detail="1-on-1 video calls are not included in Starter ($0/month).",
+            )
+=======
+                detail="1-on-1 video calls are not included in Starter ($0/month).",
+>>>>>>> b3fc5d1 (Fix line 873 detail string cleanly)
