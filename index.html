@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pairwise — AI-Powered Thoughtful Dating</title>
+  <!-- Silence benign Tailwind Play CDN console warning in single-file mode -->
+  <script>
+    (function () {
+      const origWarn = console.warn;
+      console.warn = function (...args) {
+        if (typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com')) return;
+        origWarn.apply(console, args);
+      };
+    })();
+  </script>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Fraunces (Editorial Serif) & Plus Jakarta Sans (Clean Sans) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Font Awesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            cream: '#FAF7F2',
+            sand: '#F2ECE1',
+            charcoal: '#1E1C1A',
+            muted: '#6B645C',
+            terracotta: '#D95D39',
+            terracottaDark: '#B84726',
+            sage: '#3A6B56',
+            sageLight: '#E8F0EC',
+            gold: '#C8963E',
+            goldLight: '#F9F1E1',
+          },
+          fontFamily: {
+            serif: ['Fraunces', 'Georgia', 'serif'],
+            sans: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #FAF7F2;
+      color: #1E1C1A;
+      font-family: 'Plus Jakarta Sans', sans-serif;
+    }
+    h1, h2, h3, .font-editorial {
+      font-family: 'Fraunces', Georgia, serif;
+    }
+    /* Custom Range Slider */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 999px;
+      background: #E5DDD0;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #D95D39;
+      border: 2px solid #FAF7F2;
+      box-shadow: 0 2px 5px rgba(30, 28, 26, 0.25);
+      margin-top: -6px;
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+    /* Subtle Card Entrance */
+    @keyframes fadeSlideUp {
+      from {
+        opacity: 0;
+        transform: translateY(12px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .animate-card {
+      animation: fadeSlideUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #FAF7F2;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #D6CEC2;
+      border-radius: 999px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-terracotta/20 selection:text-charcoal">
+
+  <!-- Toast Notification Banner (Replaces alert()) -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Top Navigation Header -->
+  <header class="sticky top-0 z-30 bg-cream/90 backdrop-blur-md border-b border-charcoal/10">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-wrap items-center justify-between py-3 gap-3">
+        <!-- Brand Logo -->
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-2xl bg-terracotta text-cream flex items-center justify-center shadow-sm">
+            <i class="fa-solid fa-sparkles text-lg"></i>
+          </div>
+          <div>
+            <span class="font-editorial text-2xl font-bold tracking-tight text-charcoal">Pairwise</span>
+            <span class="hidden sm:inline-block ml-2 text-xs font-medium px-2 py-0.5 rounded-full bg-sand text-muted border border-charcoal/10">AI Matchmaking</span>
+          </div>
+        </div>
+
+        <!-- Primary Navigation Tabs -->
+        <nav class="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-center bg-sand/80 p-1 rounded-2xl border border-charcoal/10 overflow-x-auto">
+          <button onclick="switchTab('discover')" id="nav-discover" class="nav-tab flex-1 md:flex-none px-4 py-2 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 bg-charcoal text-cream shadow-sm">
+            <i class="fa-solid fa-compass"></i>
+            <span>Discover</span>
+          </button>
+          <button onclick="switchTab('matches')" id="nav-matches" class="nav-tab flex-1 md:flex-none px-4 py-2 rounded-xl text-sm font-semibold text-muted hover:text-charcoal transition-all flex items-center justify-center gap-2">
+            <i class="fa-solid fa-comments"></i>
+            <span>Matches</span>
+            <span id="nav-match-badge" class="hidden px-1.5 py-0.2 text-xs font-bold rounded-full bg-terracotta text-cream">0</span>
+          </button>
+          <button onclick="switchTab('profile')" id="nav-profile" class="nav-tab flex-1 md:flex-none px-4 py-2 rounded-xl text-sm font-semibold text-muted hover:text-charcoal transition-all flex items-center justify-center gap-2">
+            <i class="fa-solid fa-user-pen"></i>
+            <span>Profile</span>
+          </button>
+          <button onclick="switchTab('membership')" id="nav-membership" class="nav-tab flex-1 md:flex-none px-4 py-2 rounded-xl text-sm font-semibold text-muted hover:text-charcoal transition-all flex items-center justify-center gap-2">
+            <i class="fa-solid fa-crown text-gold"></i>
+            <span>Plans</span>
+          </button>
+        </nav>
+
+        <!-- Right Status Controls: API Mode + User Account Pill -->
+        <div class="order-2 md:order-3 flex items-center gap-2 sm:gap-3">
+          <!-- API Connection Mode Toggle -->
+          <button onclick="toggleApiMode()" id="api-status-btn" title="Click to switch between Live Render API and Local Demo Engine" class="flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold bg-goldLight text-charcoal border border-gold/30 hover:opacity-90 transition">
+            <span id="api-status-dot" class="w-2 h-2 rounded-full bg-gold animate-pulse"></span>
+            <span id="api-status-label">Live: Render API</span>
+          </button>
+
+          <!-- User Pill & Likes Counter -->
+          <button onclick="openAuthModal()" class="flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-2xl bg-white border border-charcoal/10 shadow-sm hover:border-terracotta/40 transition">
+            <div id="header-avatar" class="w-7 h-7 rounded-xl bg-terracotta/15 text-terracotta font-bold text-xs flex items-center justify-center overflow-hidden">
+              EV
+            </div>
+            <div class="text-left hidden sm:block">
+              <div class="flex items-center gap-1.5">
+                <span id="header-user-name" class="text-xs font-bold text-charcoal">Elena Vance</span>
+                <span id="header-plan-badge" class="text-[10px] font-bold uppercase px-1.5 py-0.2 rounded bg-sand text-muted">Starter</span>
+              </div>
+              <div id="header-likes-counter" class="text-[11px] text-muted">0 / 10 daily likes</div>
+            </div>
+            <i class="fa-solid fa-chevron-down text-[10px] text-muted"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 1: DISCOVER (Preference Filters + AI Ranked Candidate Deck)      -->
+    <!-- ===================================================================== -->
+    <section id="view-discover" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- Left Sidebar: PreferenceFilterRequest Controls -->
+      <aside class="lg:col-span-4 bg-white rounded-3xl p-5 sm:p-6 border border-charcoal/10 shadow-sm">
+        <div class="flex items-center justify-between mb-4">
+          <div class="flex items-center gap-2">
+            <i class="fa-solid fa-sliders text-terracotta"></i>
+            <h2 class="text-lg font-bold text-charcoal">Discovery Preferences</h2>
+          </div>
+          <button onclick="resetFilters()" class="text-xs font-semibold text-muted hover:text-terracotta transition">Reset</button>
+        </div>
+
+        <div class="space-y-4">
+          <!-- Sort By -->
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">Rank & Sort By</label>
+            <select id="filter-sort" onchange="refreshRecommendations()" class="w-full rounded-xl bg-cream border border-charcoal/15 px-3 py-2.5 text-sm font-medium text-charcoal focus:outline-none focus:border-terracotta">
+              <option value="ai_desc">Highest AI Compatibility</option>
+              <option value="distance_asc">Nearest Distance (km)</option>
+              <option value="age_asc">Age (Youngest First)</option>
+            </select>
+          </div>
+
+          <!-- Interested In -->
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">Interested In</label>
+            <div class="grid grid-cols-2 gap-2">
+              <select id="filter-gender" onchange="refreshRecommendations()" class="col-span-2 rounded-xl bg-cream border border-charcoal/15 px-3 py-2.5 text-sm font-medium text-charcoal focus:outline-none focus:border-terracotta">
+                <option value="Everyone">Everyone</option>
+                <option value="Woman">Women</option>
+                <option value="Man">Men</option>
+                <option value="Non-binary">Non-binary</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Age Range -->
+          <div>
+            <div class="flex justify-between text-xs font-bold uppercase tracking-wider text-muted mb-1.5">
+              <span>Age Range</span>
+              <span id="filter-age-display" class="text-charcoal">18 – 65 yrs</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <input type="number" id="filter-min-age" value="18" min="18" max="120" onchange="refreshRecommendations()" class="w-full rounded-xl bg-cream border border-charcoal/15 px-3 py-2 text-sm font-medium text-charcoal" placeholder="Min" />
+              <input type="number" id="filter-max-age" value="65" min="18" max="120" onchange="refreshRecommendations()" class="w-full rounded-xl bg-cream border border-charcoal/15 px-3 py-2 text-sm font-medium text-charcoal" placeholder="Max" />
+            </div>
+          </div>
+
+          <!-- Max Distance -->
+          <div>
+            <div class="flex justify-between text-xs font-bold uppercase tracking-wider text-muted mb-1">
+              <span>Max Distance</span>
+              <span id="filter-dist-display" class="text-charcoal">25 km</span>
+            </div>
+            <input type="range" id="filter-dist" min="2" max="100" value="25" oninput="updateFilterLabels(); refreshRecommendations();" class="w-full" />
+          </div>
+
+          <!-- AI Lifestyle Weight -->
+          <div class="p-3.5 rounded-2xl bg-sand/70 border border-charcoal/10">
+            <div class="flex justify-between text-xs font-bold uppercase tracking-wider text-charcoal mb-1">
+              <span>AI Trait Weight</span>
+              <span id="filter-weight-display" class="text-terracotta">70%</span>
+            </div>
+            <input type="range" id="filter-weight" min="0" max="100" value="70" oninput="updateFilterLabels(); refreshRecommendations();" class="w-full" />
+            <p class="text-[11px] text-muted mt-1 leading-relaxed">
+              Balances cosine personality similarity against shared interest overlap & relationship intent.
+            </p>
+          </div>
+
+          <!-- Relationship Intent -->
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">Preferred Intent</label>
+            <select id="filter-intent" onchange="refreshRecommendations()" class="w-full rounded-xl bg-cream border border-charcoal/15 px-3 py-2.5 text-sm font-medium text-charcoal focus:outline-none focus:border-terracotta">
+              <option value="any">Any Relationship Intent</option>
+              <option value="Long-term relationship">Long-term relationship</option>
+              <option value="Thoughtful dating">Thoughtful dating</option>
+            </select>
+          </div>
+
+          <!-- Dealbreaker Tag -->
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1.5">Dealbreaker Tag (Exclude)</label>
+            <input type="text" id="filter-dealbreaker" oninput="refreshRecommendations()" placeholder="e.g. Sourdough, Running..." class="w-full rounded-xl bg-cream border border-charcoal/15 px-3 py-2 text-sm text-charcoal placeholder:text-muted/60 focus:outline-none focus:border-terracotta" />
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Column: Candidate Deck -->
+      <div class="lg:col-span-8 flex flex-col items-center">
+        <!-- Queue Summary Bar -->
+        <div class="w-full flex items-center justify-between mb-3 px-1">
+          <span id="deck-count-label" class="text-sm font-semibold text-muted">Loading ranked matches...</span>
+          <button onclick="resetSwipesDemo()" class="text-xs font-semibold text-terracotta hover:underline flex items-center gap-1">
+            <i class="fa-solid fa-rotate-left"></i> Reset Demo Deck
+          </button>
+        </div>
+
+        <!-- Candidate Card Container -->
+        <div id="candidate-deck-container" class="w-full">
+          <!-- Populated dynamically by JS -->
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 2: MATCHES & REAL-TIME CHAT + HD VIDEO CALL GATE                 -->
+    <!-- ===================================================================== -->
+    <section id="view-matches" class="hidden grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-135px)] min-h-[540px]">
+
+      <!-- Matches Sidebar -->
+      <div class="lg:col-span-4 bg-white rounded-3xl border border-charcoal/10 shadow-sm flex flex-col overflow-hidden">
+        <div class="p-5 border-b border-charcoal/10 flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold text-charcoal">Mutual Matches</h2>
+            <p class="text-xs text-muted">Conversations & AI compatibility</p>
+          </div>
+          <span id="matches-sidebar-count" class="px-2.5 py-1 rounded-full bg-sageLight text-sage text-xs font-bold">0</span>
+        </div>
+        <div id="matches-list" class="flex-1 overflow-y-auto divide-y divide-charcoal/5">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+
+      <!-- Active Chat Room -->
+      <div class="lg:col-span-8 bg-white rounded-3xl border border-charcoal/10 shadow-sm flex flex-col overflow-hidden">
+        <!-- Empty Chat State -->
+        <div id="chat-empty-state" class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <div class="w-16 h-16 rounded-3xl bg-sand flex items-center justify-center text-terracotta text-2xl mb-4">
+            <i class="fa-regular fa-heart"></i>
+          </div>
+          <h3 class="text-xl font-bold text-charcoal mb-2">No Conversation Selected</h3>
+          <p class="text-sm text-muted max-w-md mb-5">
+            Swipe Like or Spark on someone in Discover to unlock a mutual match, send messages, or start a 1-on-1 HD video call.
+          </p>
+          <button onclick="switchTab('discover')" class="px-5 py-2.5 rounded-2xl bg-terracotta text-cream text-sm font-semibold hover:bg-terracottaDark transition shadow-sm">
+            Explore Discover Deck
+          </button>
+        </div>
+
+        <!-- Active Chat Thread -->
+        <div id="chat-active-pane" class="hidden flex-1 flex flex-col h-full">
+          <!-- Chat Header -->
+          <div class="px-5 py-4 border-b border-charcoal/10 bg-cream/50 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div id="chat-partner-avatar" class="w-11 h-11 rounded-2xl bg-terracotta/15 text-terracotta font-editorial font-bold text-lg flex items-center justify-center overflow-hidden">
+                CV
+              </div>
+              <div>
+                <div class="flex items-center gap-2">
+                  <h3 id="chat-partner-name" class="font-bold text-charcoal text-base">Clara Vermeulen</h3>
+                  <span id="chat-partner-score" class="px-2 py-0.5 rounded-full bg-sageLight text-sage text-xs font-bold">94% Match</span>
+                </div>
+                <p id="chat-partner-meta" class="text-xs text-muted">Architectural Researcher • Zurenborg, Antwerp</p>
+              </div>
+            </div>
+
+            <!-- 1-on-1 Video Call Button (Plan Gated!) -->
+            <button onclick="initiateVideoCall()" id="btn-start-video" class="px-4 py-2 rounded-2xl bg-charcoal text-cream text-xs sm:text-sm font-semibold hover:bg-charcoal/90 transition flex items-center gap-2 shadow-sm">
+              <i class="fa-solid fa-video text-gold"></i>
+              <span>1-on-1 HD Video</span>
+            </button>
+          </div>
+
+          <!-- Messages Feed -->
+          <div id="chat-messages-feed" class="flex-1 overflow-y-auto p-5 space-y-3 bg-cream/30">
+            <!-- Messages injected here -->
+          </div>
+
+          <!-- Quick AI Icebreaker Suggestion Bar -->
+          <div id="chat-icebreaker-bar" class="px-4 py-2 bg-goldLight/60 border-t border-gold/20 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs text-charcoal truncate">
+              <i class="fa-solid fa-wand-magic-sparkles text-gold shrink-0"></i>
+              <span id="chat-icebreaker-text" class="truncate italic">Suggested opener...</span>
+            </div>
+            <button onclick="useChatIcebreaker()" class="shrink-0 px-2.5 py-1 rounded-lg bg-gold text-white text-xs font-semibold hover:opacity-90 transition">
+              Insert
+            </button>
+          </div>
+
+          <!-- Message Input Form -->
+          <form onsubmit="handleSendMessage(event)" class="p-3 sm:p-4 border-t border-charcoal/10 bg-white flex items-center gap-2">
+            <input type="text" id="chat-message-input" placeholder="Write a thoughtful message..." class="flex-1 rounded-2xl bg-cream border border-charcoal/15 px-4 py-2.5 text-sm text-charcoal focus:outline-none focus:border-terracotta" autocomplete="off" />
+            <button type="submit" class="px-5 py-2.5 rounded-2xl bg-terracotta text-cream text-sm font-semibold hover:bg-terracottaDark transition flex items-center gap-2">
+              <span>Send</span>
+              <i class="fa-solid fa-paper-plane text-xs"></i>
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ===================================================================== -->
+    <!-- VIEW 3: MY PROFILE, PERSONALITY TRAITS & PHOTO STORAGE                -->
+    <!-- ===================================================================== -->
+    <section id="view-profile" class="hidden grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- Left: Photo Storage Manager -->
+      <div class="lg:col-span-5 bg-white rounded-3xl p-6 border border-charcoal/10 shadow-sm h-fit">
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xl font-bold text-charcoal">Profile Photos</h2>
+          <span id="photo-quota-badge" class="px-3 py-1 rounded-full bg-sand text-charcoal text-xs font-bold">0 / 3 Photos</span>
+        </div>
+        <p class="text-xs text-muted mb-5">
+          Upload photos to your Pairwise gallery. Starter supports up to 3 photos; Plus supports 5; Gold supports 6.
+        </p>
+
+        <!-- Upload Dropzone -->
+        <label class="block w-full border-2 border-dashed border-charcoal/20 hover:border-terracotta rounded-2xl p-5 text-center cursor-pointer bg-cream/60 hover:bg-cream transition mb-5">
+          <input type="file" id="photo-upload-input" accept="image/*" onchange="handlePhotoUpload(event)" class="hidden" />
+          <div class="w-11 h-11 rounded-2xl bg-terracotta/10 text-terracotta mx-auto flex items-center justify-center mb-2">
+            <i class="fa-solid fa-cloud-arrow-up text-lg"></i>
+          </div>
+          <p class="text-sm font-semibold text-charcoal">Click to upload a photo</p>
+          <p class="text-xs text-muted mt-0.5">JPG, PNG, or WebP up to 8 MB</p>
+        </label>
+
+        <!-- Stored Photos Grid -->
+        <div id="profile-photos-grid" class="grid grid-cols-2 gap-3">
+          <!-- Rendered dynamically -->
+        </div>
+      </div>
+
+      <!-- Right: Bio, Interests & Cosine Trait Sliders -->
+      <div class="lg:col-span-7 bg-white rounded-3xl p-6 border border-charcoal/10 shadow-sm">
+        <div class="flex items-center justify-between mb-5">
+          <div>
+            <h2 class="text-xl font-bold text-charcoal">Edit Profile & AI Trait Vector</h2>
+            <p class="text-xs text-muted">Adjusting your traits dynamically recalculates cosine compatibility in Discover.</p>
+          </div>
+          <button onclick="saveProfileChanges()" class="px-5 py-2.5 rounded-2xl bg-terracotta text-cream text-sm font-semibold hover:bg-terracottaDark transition shadow-sm">
+            Save Profile
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1">Full Name</label>
+            <input type="text" id="prof-name" class="w-full rounded-xl bg-cream border border-charcoal/15 px-3.5 py-2.5 text-sm font-medium text-charcoal" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-muted mb-1">Age</label>
