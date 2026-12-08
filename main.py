@@ -1,7 +1,3 @@
-﻿"""
-Pairwise Backend API (FastAPI)
-"""
-
 from __future__ import annotations
 
 import base64
@@ -17,10 +13,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+
+# ==============================================================================
+# Configuration & Storage Setup
+# ==============================================================================
 
 APP_SECRET = os.environ.get("PAIRWISE_SECRET_KEY", "pairwise-dev-secret-change-in-prod")
 BASE_DIR = Path(__file__).resolve().parent
@@ -40,7 +52,7 @@ PLAN_RULES: dict[str, dict[str, Any]] = {
         "name": "Pairwise Plus",
         "price_monthly": 14.99,
         "price_ngn": 5000,
-        "daily_likes_limit": None,
+        "daily_likes_limit": None,  # Unlimited
         "max_photos": 5,
         "video_calls_allowed": True,
     },
@@ -48,7 +60,7 @@ PLAN_RULES: dict[str, dict[str, Any]] = {
         "name": "Pairwise Gold",
         "price_monthly": 24.99,
         "price_ngn": 15000,
-        "daily_likes_limit": None,
+        "daily_likes_limit": None,  # Unlimited
         "max_photos": 6,
         "video_calls_allowed": True,
     },
@@ -62,19 +74,26 @@ DEFAULT_TRAITS: dict[str, float] = {
 }
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def utc_now_iso() -> str:
-    return utc_now().isoformat()
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
 
 
-def today_utc_date() -> str:
-    return utc_now().strftime("%Y-%m-%d")
+def today_utc_str() -> str:
+    """Return current UTC date as YYYY-MM-DD."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def refresh_daily_likes(user: dict[str, Any]) -> None:
+    """Reset daily like usage when the UTC calendar day changes."""
+    today = today_utc_str()
+    if user.get("last_like_date") != today:
+        user["last_like_date"] = today
+        user["daily_likes_used"] = 0
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
+    """Hash a password with PBKDF2-HMAC-SHA256 and a random salt."""
     active_salt = salt or secrets.token_hex(16)
     digest = hashlib.pbkdf2_hmac(
         "sha256",
@@ -86,6 +105,7 @@ def hash_password(password: str, salt: str | None = None) -> str:
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a 'salt$digest' hash."""
     try:
         salt, expected_digest = stored_hash.split("$", 1)
     except ValueError:
@@ -95,6 +115,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def create_session_token(user_id: str) -> str:
+    """Create a lightweight signed token for demo/local sessions."""
     payload = json.dumps({"sub": user_id, "nonce": secrets.token_hex(8)}).encode("utf-8")
     encoded_payload = base64.urlsafe_b64encode(payload).decode("utf-8")
     signature = hmac.new(
@@ -106,6 +127,7 @@ def create_session_token(user_id: str) -> str:
 
 
 def decode_session_token(token: str) -> str | None:
+    """Validate signature and return user_id if valid."""
     try:
         encoded_payload, signature = token.split(".", 1)
         expected_sig = hmac.new(
@@ -120,6 +142,10 @@ def decode_session_token(token: str) -> str | None:
     except Exception:
         return None
 
+
+# ==============================================================================
+# Pydantic Schemas
+# ==============================================================================
 
 class RegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=120)
@@ -179,8 +205,12 @@ class VideoCallStartRequest(BaseModel):
     match_id: str = Field(..., min_length=1)
 
 
+# ==============================================================================
+# In-Memory Store (Seeded with Demo User & Candidates)
+# ==============================================================================
+
 def build_seed_store() -> dict[str, Any]:
-    today = today_utc_date()
+    """Create initial users, candidate profiles, matches, and billing receipts."""
     demo_user_id = "u-elena"
     users: dict[str, dict[str, Any]] = {
         demo_user_id: {
@@ -200,7 +230,7 @@ def build_seed_store() -> dict[str, Any]:
             "photos": [],
             "plan_tier": "free",
             "daily_likes_used": 0,
-            "last_like_date": today,
+            "last_like_date": today_utc_str(),
             "will_match_back": True,
         }
     }
@@ -274,8 +304,8 @@ def build_seed_store() -> dict[str, Any]:
     return {
         "users": users,
         "candidate_ids": [c["id"] for c in candidates],
-        "swipes_by_user": defaultdict(dict),
-        "matches": [],
+        "swipes_by_user": defaultdict(dict),  # user_id -> {target_id: direction}
+        "matches": [],  # list of match dicts
         "receipts_by_user": defaultdict(list),
     }
 
@@ -283,7 +313,13 @@ def build_seed_store() -> dict[str, Any]:
 STORE = build_seed_store()
 
 
+# ==============================================================================
+# Real-Time WebSocket Connection Manager (Chat & Video Signaling)
+# ==============================================================================
+
 class MatchRoomManager:
+    """Manages connected WebSocket clients per match room."""
+
     def __init__(self) -> None:
         self.rooms: dict[str, list[WebSocket]] = defaultdict(list)
 
@@ -313,14 +349,15 @@ class MatchRoomManager:
 room_manager = MatchRoomManager()
 
 
-def refresh_daily_likes(user: dict[str, Any]) -> None:
-    today = today_utc_date()
-    if user.get("last_like_date") != today:
-        user["last_like_date"] = today
-        user["daily_likes_used"] = 0
-
+# ==============================================================================
+# Helper Functions (Auth, AI Scorer, Match Lookup)
+# ==============================================================================
 
 def get_current_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    """
+    Resolve Bearer token from Authorization header.
+    Falls back to the demo user when no header is supplied so local testing is frictionless.
+    """
     if not authorization:
         user = STORE["users"]["u-elena"]
         refresh_daily_likes(user)
@@ -340,10 +377,12 @@ def get_current_user(authorization: str | None = Header(default=None)) -> dict[s
 
 
 def sanitize_user(user: dict[str, Any]) -> dict[str, Any]:
+    """Return user fields safe for API responses (never expose password_hash)."""
     return {k: v for k, v in user.items() if k != "password_hash"}
 
 
 def cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> float:
+    """Compute cosine similarity between two trait dictionaries."""
     shared_keys = set(vec_a.keys()) & set(vec_b.keys())
     if not shared_keys:
         return 0.75
@@ -353,11 +392,8 @@ def cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> float
     return max(0.0, min(1.0, dot / (norm_a * norm_b)))
 
 
-def score_candidate_for_user(
-    user: dict[str, Any],
-    candidate: dict[str, Any],
-    prefs: PreferenceFilterRequest,
-) -> dict[str, Any]:
+def score_candidate_for_user(user: dict[str, Any], candidate: dict[str, Any], prefs: PreferenceFilterRequest) -> dict[str, Any]:
+    """Evaluate preference eligibility and compute AI compatibility score + icebreaker."""
     age_ok = prefs.min_age <= candidate["age"] <= prefs.max_age
     dist_ok = float(candidate.get("distance_km", 5.0)) <= prefs.max_distance_km
     gender_ok = prefs.interested_in == "Everyone" or candidate.get("gender") == prefs.interested_in
@@ -406,11 +442,16 @@ def score_candidate_for_user(
 
 
 def find_match_by_id(match_id: str) -> dict[str, Any]:
+    """Look up a match or raise 404."""
     for match in STORE["matches"]:
         if match["id"] == match_id:
             return match
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found")
 
+
+# ==============================================================================
+# FastAPI Application & Routes
+# ==============================================================================
 
 app = FastAPI(title="Pairwise API", version="1.0.0")
 
@@ -427,6 +468,7 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
 @app.get("/")
 def health_check() -> dict[str, Any]:
+    """Health check endpoint."""
     return {
         "service": "pairwise-api",
         "status": "ok",
@@ -434,11 +476,14 @@ def health_check() -> dict[str, Any]:
     }
 
 
+# --- Authentication & Account ---
+
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
 def register_user(payload: RegisterRequest) -> dict[str, Any]:
+    """Register a new Pairwise member account."""
     normalized_email = payload.email.strip().lower()
     for existing in STORE["users"].values():
-        if existing.get("email", "").lower() == normalized_email:
+        if existing["email"].lower() == normalized_email:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
 
     user_id = f"u-{uuid.uuid4().hex[:10]}"
@@ -459,7 +504,7 @@ def register_user(payload: RegisterRequest) -> dict[str, Any]:
         "photos": [],
         "plan_tier": "free",
         "daily_likes_used": 0,
-        "last_like_date": today_utc_date(),
+        "last_like_date": today_utc_str(),
         "will_match_back": True,
     }
     STORE["users"][user_id] = new_user
@@ -469,14 +514,13 @@ def register_user(payload: RegisterRequest) -> dict[str, Any]:
 
 @app.post("/api/auth/login")
 def login_user(payload: LoginRequest) -> dict[str, Any]:
+    """Authenticate an existing user and issue a session token."""
     normalized_email = payload.email.strip().lower()
     matched_user = next(
-        (u for u in STORE["users"].values() if u.get("email", "").lower() == normalized_email),
+        (u for u in STORE["users"].values() if u["email"].lower() == normalized_email),
         None,
     )
-    if not matched_user or not matched_user.get("password_hash") or not verify_password(
-        payload.password, matched_user["password_hash"]
-    ):
+    if not matched_user or not verify_password(payload.password, matched_user["password_hash"]):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     refresh_daily_likes(matched_user)
@@ -484,15 +528,9 @@ def login_user(payload: LoginRequest) -> dict[str, Any]:
     return {"access_token": token, "token_type": "bearer", "user": sanitize_user(matched_user)}
 
 
-@app.get("/api/auth/me")
-def get_me(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    user = get_current_user(authorization)
-    return {"user": sanitize_user(user)}
-
-
 @app.get("/api/profile/me")
-def read_my_profile(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    user = get_current_user(authorization)
+def read_my_profile(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """Return the authenticated user's profile and active plan rules."""
     plan_info = PLAN_RULES[user["plan_tier"]]
     return {
         "user": sanitize_user(user),
@@ -503,22 +541,24 @@ def read_my_profile(authorization: str | None = Header(default=None)) -> dict[st
 @app.put("/api/profile/me")
 def update_my_profile(
     payload: ProfileUpdateRequest,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Update profile fields, interests, and trait vectors."""
     updates = payload.model_dump(exclude_none=True)
     for key, value in updates.items():
         user[key] = value
     return {"user": sanitize_user(user)}
 
 
+# --- Profile Photo Upload & Storage ---
+
 @app.post("/api/photos/upload", status_code=status.HTTP_201_CREATED)
 async def upload_profile_photo(
     file: UploadFile = File(...),
     make_primary: bool = Form(default=False),
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Save an uploaded image to local storage and attach a storage record to the user."""
     plan_rules = PLAN_RULES[user["plan_tier"]]
     max_photos = plan_rules["max_photos"]
 
@@ -562,9 +602,9 @@ async def upload_profile_photo(
 @app.post("/api/photos/{photo_id}/primary")
 def set_primary_photo(
     photo_id: str,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Mark one of the user's stored photos as the primary avatar."""
     found = False
     for photo in user["photos"]:
         photo["is_primary"] = photo["id"] == photo_id
@@ -578,9 +618,9 @@ def set_primary_photo(
 @app.delete("/api/photos/{photo_id}")
 def delete_profile_photo(
     photo_id: str,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Delete a stored profile photo and reassign primary if needed."""
     remaining: list[dict[str, Any]] = []
     removed_photo: dict[str, Any] | None = None
 
@@ -605,12 +645,14 @@ def delete_profile_photo(
     return {"deleted": photo_id, "photos": user["photos"]}
 
 
+# --- AI & Preference Recommendations + Swipes ---
+
 @app.post("/api/recommendations/rank")
 def rank_candidates(
     prefs: PreferenceFilterRequest,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Filter candidates by user preferences and rank them with AI compatibility scoring."""
     swiped_map = STORE["swipes_by_user"][user["id"]]
 
     results: list[dict[str, Any]] = []
@@ -647,15 +689,15 @@ def rank_candidates(
 @app.post("/api/swipes")
 def record_swipe(
     payload: SwipeRequest,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Record a like, pass, or spark swipe and create a mutual match when applicable."""
     target = STORE["users"].get(payload.target_id)
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target profile not found")
 
+    limit = PLAN_RULES[user["plan_tier"]]["daily_likes_limit"]
     if payload.direction in ("like", "spark"):
-        limit = PLAN_RULES[user["plan_tier"]]["daily_likes_limit"]
         if limit is not None and user["daily_likes_used"] >= limit:
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
@@ -714,14 +756,17 @@ def record_swipe(
     return {
         "direction": payload.direction,
         "daily_likes_used": user["daily_likes_used"],
+        "daily_likes_limit": limit,
         "matched": created_match is not None,
         "match": created_match,
     }
 
 
+# --- Matches, Chat History & Video Call Gate ---
+
 @app.get("/api/matches")
-def list_matches(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    user = get_current_user(authorization)
+def list_matches(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """Return matches involving the current user."""
     user_matches = [m for m in STORE["matches"] if user["id"] in m["member_ids"]]
     return {"count": len(user_matches), "matches": user_matches}
 
@@ -730,9 +775,9 @@ def list_matches(authorization: str | None = Header(default=None)) -> dict[str, 
 def send_match_message(
     match_id: str,
     payload: ChatMessageRequest,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """Append a message (and optional photo URL) to a match conversation."""
     match = find_match_by_id(match_id)
     if user["id"] not in match["member_ids"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this match")
@@ -754,15 +799,18 @@ def send_match_message(
 @app.post("/api/video-calls/session")
 def create_video_call_session(
     payload: VideoCallStartRequest,
-    authorization: str | None = Header(default=None),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    user = get_current_user(authorization)
+    """
+    Create a 1-on-1 video call room token.
+    Enforces that Starter ($0/mo) does NOT include 1-on-1 video calls.
+    """
     plan_rules = PLAN_RULES[user["plan_tier"]]
 
     if not plan_rules["video_calls_allowed"]:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="1-on-1 video calls are not included in Starter (₦0/mo). Upgrade to Pairwise Plus or Gold.",
+            detail="1-on-1 video calls are not included in Starter ($0/mo). Upgrade to Pairwise Plus or Gold.",
         )
 
     match = find_match_by_id(payload.match_id)
@@ -781,6 +829,10 @@ def create_video_call_session(
 
 @app.websocket("/ws/matches/{match_id}")
 async def match_websocket(websocket: WebSocket, match_id: str) -> None:
+    """
+    Real-time WebSocket channel for a match room.
+    Broadcasts chat messages, typing indicators, and WebRTC video call signaling events.
+    """
     await room_manager.connect(match_id, websocket)
     try:
         while True:
@@ -797,34 +849,188 @@ async def match_websocket(websocket: WebSocket, match_id: str) -> None:
         room_manager.disconnect(match_id, websocket)
 
 
-@app.post("/api/billing/checkout")
-def checkout_subscription(
-    payload: CheckoutRequest,
-    authorization: str | None = Header(default=None),
-) -> dict[str, Any]:
-    user = get_current_user(authorization)
-    plan_info = PLAN_RULES[payload.plan_tier]
+import os
+import httpx
+from pydantic import BaseModel
+
+PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "")
+PAYSTACK_BASE_URL = "https://api.paystack.co"
+STORE.setdefault("paystack_references", {})
+
+
+class PaystackInitializeRequest(BaseModel):
+    plan_tier: str
+    promo_code: str | None = None
+    callback_url: str | None = None
+
+
+def _compute_checkout_pricing(plan_tier: str, promo_code: str | None) -> tuple[dict[str, Any], int, bool]:
+    if plan_tier not in PLAN_RULES:
+        raise HTTPException(status_code=400, detail="Unsupported plan tier")
+    plan_info = PLAN_RULES[plan_tier]
     amount_ngn = int(plan_info["price_ngn"])
-
     promo_applied = False
-    if amount_ngn > 0 and payload.promo_code and payload.promo_code.strip().upper() == "PAIR20":
-        amount_ngn = round(amount_ngn * 0.80)
+    if amount_ngn > 0 and promo_code and promo_code.strip().upper() == "PAIR20":
+        amount_ngn = int(round(amount_ngn * 0.80))
         promo_applied = True
+    return plan_info, amount_ngn, promo_applied
 
-    user["plan_tier"] = payload.plan_tier
+
+def _build_receipt(
+    plan_tier: str,
+    plan_info: dict[str, Any],
+    amount_ngn: int,
+    promo_applied: bool,
+    status: str,
+    reference: str | None = None,
+) -> dict[str, Any]:
     receipt = {
         "invoice_id": f"inv_{uuid.uuid4().hex[:10]}",
-        "plan_tier": payload.plan_tier,
+        "plan_tier": plan_tier,
         "plan_name": plan_info["name"],
         "amount": amount_ngn,
         "currency": "NGN",
         "promo_applied": promo_applied,
         "video_calls_allowed": plan_info["video_calls_allowed"],
-        "status": "paid" if amount_ngn > 0 else "active",
+        "status": status,
         "created_at": utc_now_iso(),
     }
-    STORE["receipts_by_user"][user["id"]].insert(0, receipt)
+    if reference:
+        receipt["reference"] = reference
+    return receipt
+
+
+@app.post("/api/billing/checkout")
+async def checkout_subscription(
+    payload: CheckoutRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Activate free plans directly, or initialize a Paystack payment for paid plans."""
+    plan_info, amount_ngn, promo_applied = _compute_checkout_pricing(payload.plan_tier, payload.promo_code)
+
+    if amount_ngn == 0:
+        user["plan_tier"] = payload.plan_tier
+        receipt = _build_receipt(
+            plan_tier=payload.plan_tier,
+            plan_info=plan_info,
+            amount_ngn=0,
+            promo_applied=False,
+            status="active",
+        )
+        STORE["receipts_by_user"][user["id"]].insert(0, receipt)
+        return {
+            "plan_tier": user["plan_tier"],
+            "plan": plan_info,
+            "receipt": receipt,
+            "receipts": STORE["receipts_by_user"][user["id"]],
+        }
+
+    if not PAYSTACK_SECRET_KEY:
+        raise HTTPException(status_code=500, detail="PAYSTACK_SECRET_KEY is not configured")
+
+    amount_kobo = amount_ngn * 100
+    body: dict[str, Any] = {
+        "email": user["email"],
+        "amount": amount_kobo,
+        "currency": "NGN",
+        "metadata": {
+            "user_id": user["id"],
+            "plan_tier": payload.plan_tier,
+            "promo_applied": promo_applied,
+            "amount_ngn": amount_ngn,
+        },
+    }
+    if getattr(payload, "callback_url", None):
+        body["callback_url"] = payload.callback_url
+
+    headers = {
+        "Authorization": f"Bearer {PAYSTACK_SECRET_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.post(f"{PAYSTACK_BASE_URL}/transaction/initialize", json=body, headers=headers)
+
+    data = resp.json()
+    if resp.status_code >= 400 or not data.get("status"):
+        raise HTTPException(status_code=400, detail=data.get("message", "Paystack initialization failed"))
+
+    tx_data = data["data"]
     return {
+        "status": "pending_payment",
+        "plan_tier": payload.plan_tier,
+        "plan": plan_info,
+        "amount_ngn": amount_ngn,
+        "amount_kobo": amount_kobo,
+        "promo_applied": promo_applied,
+        "reference": tx_data["reference"],
+        "authorization_url": tx_data["authorization_url"],
+        "access_code": tx_data["access_code"],
+    }
+
+
+@app.get("/api/billing/paystack/verify/{reference}")
+async def verify_paystack_payment(
+    reference: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Verify a Paystack transaction and activate the user's subscription plan."""
+    if not PAYSTACK_SECRET_KEY:
+        raise HTTPException(status_code=500, detail="PAYSTACK_SECRET_KEY is not configured")
+
+    clean_ref = reference.strip()
+    if not clean_ref:
+        raise HTTPException(status_code=400, detail="Missing Paystack reference")
+
+    existing_receipt = STORE["paystack_references"].get(clean_ref)
+    if existing_receipt:
+        return {
+            "status": "verified",
+            "plan_tier": user["plan_tier"],
+            "plan": PLAN_RULES[user["plan_tier"]],
+            "receipt": existing_receipt,
+            "receipts": STORE["receipts_by_user"][user["id"]],
+        }
+
+    headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}"}
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(f"{PAYSTACK_BASE_URL}/transaction/verify/{clean_ref}", headers=headers)
+
+    payload_data = resp.json()
+    tx = payload_data.get("data") or {}
+    if resp.status_code >= 400 or not payload_data.get("status") or tx.get("status") != "success":
+        raise HTTPException(status_code=400, detail="Payment could not be verified")
+
+    meta = tx.get("metadata") or {}
+    meta_user_id = str(meta.get("user_id") or "")
+    plan_tier = str(meta.get("plan_tier") or "")
+    promo_applied = bool(meta.get("promo_applied", False))
+    paid_ngn = int(tx.get("amount", 0)) // 100
+
+    if meta_user_id and meta_user_id != str(user["id"]):
+        raise HTTPException(status_code=403, detail="Transaction does not belong to current user")
+
+    plan_info, expected_ngn, _ = _compute_checkout_pricing(
+        plan_tier,
+        "PAIR20" if promo_applied else None,
+    )
+    if paid_ngn != expected_ngn:
+        raise HTTPException(status_code=400, detail="Verified amount does not match expected plan price")
+
+    user["plan_tier"] = plan_tier
+    receipt = _build_receipt(
+        plan_tier=plan_tier,
+        plan_info=plan_info,
+        amount_ngn=paid_ngn,
+        promo_applied=promo_applied,
+        status="paid",
+        reference=clean_ref,
+    )
+    STORE["paystack_references"][clean_ref] = receipt
+    STORE["receipts_by_user"][user["id"]].insert(0, receipt)
+
+    return {
+        "status": "verified",
         "plan_tier": user["plan_tier"],
         "plan": plan_info,
         "receipt": receipt,
@@ -833,6 +1039,6 @@ def checkout_subscription(
 
 
 @app.get("/api/billing/receipts")
-def get_billing_receipts(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-    user = get_current_user(authorization)
+def get_billing_receipts(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    """Return billing receipts for the current user."""
     return {"receipts": STORE["receipts_by_user"][user["id"]]}
