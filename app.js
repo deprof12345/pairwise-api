@@ -54,6 +54,35 @@ function authHeaders(isJson = true) {
   return h;
 }
 
+function toggleApiMode() {
+  setStatus(`Connected to ${API_BASE}`);
+}
+
+function openAuthModal(mode = "login") {
+  const modal = document.getElementById("auth-modal");
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.style.display = "block";
+  }
+  const loginForm = document.getElementById("login-form");
+  const registerForm = document.getElementById("register-form");
+  if (mode === "register" && registerForm && loginForm) {
+    registerForm.style.display = "block";
+    loginForm.style.display = "none";
+  } else if (loginForm && registerForm) {
+    loginForm.style.display = "block";
+    registerForm.style.display = "none";
+  }
+  const focusInput =
+    mode === "register"
+      ? document.getElementById("reg-name") || document.getElementById("reg-email")
+      : document.getElementById("login-email");
+  if (focusInput) focusInput.focus();
+}
+
+window.toggleApiMode = toggleApiMode;
+window.openAuthModal = openAuthModal;
+
 async function apiFetch(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, options);
   const data = await res.json().catch(() => ({}));
