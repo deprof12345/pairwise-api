@@ -885,3 +885,17 @@ def create_billing_checkout(user: dict[str, Any] = Depends(get_current_user)) ->
         "user_id": user["id"],
         "message": "Checkout endpoint ready for Paystack integration",
     }
+
+@app.websocket("/ws/matches/{match_id}/{client_id}")
+async def ws_match_room(websocket: WebSocket, match_id: str, client_id: str):
+    await room_manager.connect(match_id, websocket)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            await room_manager.broadcast(
+                match_id,
+                {"type": "chat_message", "sender_id": client_id, "payload": data},
+                sender=websocket,
+            )
+    except WebSocketDisconnect:
+        room_manager.disconnect(match_id, websocket)
