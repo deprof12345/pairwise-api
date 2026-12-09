@@ -873,8 +873,6 @@ def create_video_call_session(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail="1-on-1 video calls are not included in Starter ($0/month).",
             )
-@app.get("/api/billing/receipts")
-@app.get("/api/billing/receipts")
 def get_billing_receipts(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     receipts = STORE.setdefault("receipts_by_user", defaultdict(list)).get(user["id"], [])
     return {"receipts": receipts}
